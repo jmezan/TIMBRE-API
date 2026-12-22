@@ -1,5 +1,11 @@
 {
   "nombre": "SALON ARMON IOSEF",
   "direccion": "",
-  "unidades": []
+  "unidades": [
+    {
+      "unidad": "RECEPCION",
+      "nombre": "",
+      "topic": "portero-427585206954549346"
+    }
+  ]
 }
