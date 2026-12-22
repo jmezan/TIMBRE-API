@@ -188,8 +188,24 @@ const app = document.getElementById("app");
 const atenderId = params.get("atender");
 
 if (topic && atenderId) atender();
-else if (topic) visitante();
+else if (topic) mudadoOVisitante();
+
 else configuracion();
+
+// Si este timbre ya se pasó al portero nuevo (con avisos propios), el QR viejo lleva ahí.
+// Busca el edificio con el mismo nombre: "SALON ARMON IOSEF" → edificio-salon-armon-iosef.json
+async function mudadoOVisitante() {
+  const slug = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  const nom = params.get("n") || "";
+  const archivo = nom ? "edificio-" + (slug(nom).replace(/^edificio-?/, "") || "nuevo") + ".json" : "";
+  if (archivo) {
+    try {
+      const r = await fetch(archivo + "?v=" + Date.now(), { cache: "no-store" });
+      if (r.ok) { location.replace("edificio.html?e=" + encodeURIComponent(archivo)); return; }
+    } catch {}
+  }
+  visitante();
+}
 
 // ---------- Página que ve el visitante ----------
 // Un solo botón: toca el timbre y abre la videollamada. Si el visitante no da

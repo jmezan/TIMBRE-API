@@ -162,6 +162,13 @@
   .row input { margin:0; padding:9px 10px; }
   .savebar { position:sticky; bottom:10px; text-align:center; z-index:4; }
   .hide { display:none !important; }
+  /* ---------- Avisos del vecino ---------- */
+  .avisos { text-align:left; margin:16px 0 4px; padding:14px 16px; border-radius:14px;
+            background: linear-gradient(180deg, #d3d9da, #e8ecec); box-shadow: inset 0 2px 3px rgba(0,0,0,.12); }
+  .avisos b { display:block; font:700 1.15rem/1.1 var(--cond); margin-bottom:4px; }
+  .avisos span { display:block; font-size:.95rem; color:var(--muted); }
+  .avisos span.ok { color:var(--ok); font-weight:600; } .avisos span.err { color:var(--err); font-weight:600; }
+
   /* ---------- Cara + PIN (tablet) ---------- */
   .espejo { transform: scaleX(-1); }
   .facebar { display:grid; grid-template-columns:72px 1fr; gap:8px 14px; align-items:center; text-align:left; margin-top:16px; padding-top:14px; border-top:1px solid rgba(0,0,0,.1); }
@@ -222,6 +229,14 @@ const NTFY = "https://ntfy.sh";
 // Apertura de puerta: Edge Function "puerta" en Supabase (la clave es la pública "publishable")
 const SUPA_URL = "https://vrgkfaueuszwmocdnylw.supabase.co";
 const SUPA_KEY = "sb_publishable_F134Y7czJn-F5r1BWR3oRQ_arEXKV2M";
+// Aviso Web Push a todos los celulares de un departamento (además de ntfy, durante la transición)
+const avisarPush = (unidad, titulo, cuerpo, url, tag) =>
+  puertaApi({ accion: "avisar", edificio: ARCHIVO, unidad, titulo, cuerpo, url: url || "", tag: tag || "portero" });
+// Manda por ntfy y por Web Push; alcanza con que funcione uno de los dos
+async function avisarAmbos(ntfyFetch, pushFn) {
+  const r = await Promise.allSettled([ntfyFetch().then(x => { if (!x.ok) throw new Error(x.status); }), pushFn()]);
+  if (!r.some(x => x.status === "fulfilled")) throw new Error("No se pudo avisar");
+}
 async function puertaApi(body) {
   let r;
   try {
@@ -273,6 +288,8 @@ async function portero() {
   }
   document.title = ed.nombre || "Portero";
   const unidades = (ed.unidades || []).filter(u => u.topic);
+  // Un solo timbre (casa, salón, local): se va directo al botón, sin lista
+  if (unidades.length === 1 && !CARAS) return timbreUnidad(ed, unidades[0], true);
 
   const lista = (filtro = "") => {
     const f = filtro.toLowerCase();
@@ -309,14 +326,14 @@ async function portero() {
   if ($("buscar")) $("buscar").oninput = e => { $("grid").innerHTML = lista(e.target.value); bind(); };
 }
 
-function timbreUnidad(ed, u) {
+function timbreUnidad(ed, u, unico) {
   if (CARAS) Caras.parar();
   app.innerHTML = `
-    <button class="back" id="volver" style="color:#d9e6e9">← Todos los departamentos</button>
+    ${unico ? "" : `<button class="back" id="volver" style="color:#d9e6e9">← Todos los departamentos</button>`}
     <section class="plate">
       <div class="plate-top"><span class="led" aria-hidden="true"></span><span class="grille" aria-hidden="true"></span></div>
-      <div class="nameplate"><small>${esc(ed.nombre || "")}</small><strong>${esc(u.unidad)}</strong></div>
-      ${u.nombre ? `<p class="sub">${esc(u.nombre)}</p>` : ""}
+      <div class="nameplate"><small>${unico ? "Timbre de" : esc(ed.nombre || "")}</small><strong>${esc(unico ? (ed.nombre || u.unidad) : u.unidad)}</strong></div>
+      ${!unico && u.nombre ? `<p class="sub">${esc(u.nombre)}</p>` : ""}
       <div id="vzone" class="screen hide">
         <video id="yo" autoplay playsinline muted></video>
         <audio id="ellos" autoplay playsinline></audio>
@@ -335,7 +352,7 @@ function timbreUnidad(ed, u) {
       </details>
     </section>`;
   let enCurso = false;
-  $("volver").onclick = () => { if (!enCurso || confirmar()) portero(); };
+  if ($("volver")) $("volver").onclick = () => { if (!enCurso || confirmar()) portero(); };
   $("bell").onclick = () => {
     enCurso = true; Kiosco.cancelar();
     tocarTimbre(ed, u, () => { enCurso = false; Kiosco.volverEn(15, () => !enCurso); });
@@ -366,10 +383,10 @@ async function tocarTimbre(ed, u, alTerminar, desde) {   // desde = departamento
     });
     if (acc.length) q.set("actions", acc.slice(0, 3).join("; "));
     if (link) q.set("click", link);
-    const r = await fetch(`${NTFY}/${encodeURIComponent(u.topic)}?${q}`, {
-      method: "POST", body: cuerpo + (link ? "\n📹 Esperando en videollamada" : "")
-    });
-    if (!r.ok) throw new Error(r.status);
+    const texto = cuerpo + (link ? "\n📹 Esperando en videollamada" : "");
+    await avisarAmbos(
+      () => fetch(`${NTFY}/${encodeURIComponent(u.topic)}?${q}`, { method: "POST", body: texto }),
+      () => avisarPush(u.unidad, q.get("title"), texto, link, link ? "llamada" : "timbre"));
   };
   const soloTimbre = async (sinVideo) => {
     estado("Avisando…");
@@ -475,6 +492,15 @@ async function vecinoPantalla() {
       ${PLACA_TOP}
       <div class="nameplate"><small>${esc(ed.nombre || "")}</small><strong>${esc(yo.unidad)}</strong></div>
       ${yo.nombre ? `<p class="sub">${esc(yo.nombre)}</p>` : ""}
+      <div class="avisos">
+        <b>Avisos del timbre</b>
+        <span id="avSt">Comprobando este celular…</span>
+        <div class="row-actions" style="justify-content:flex-start;margin-top:4px">
+          <button class="btn blue hide" id="avBtn">🔔 Activar avisos</button>
+          <button class="btn sm ghost hide" id="avProbar">Probar aviso</button>
+          <button class="btn sm ghost hide" id="avQuitar">Desactivar</button>
+        </div>
+      </div>
       ${port ? `
       <div id="vzone" class="screen hide">
         <video id="yo" autoplay playsinline muted class="espejo"></video>
@@ -495,8 +521,68 @@ async function vecinoPantalla() {
         <textarea id="msg" placeholder="Ej: se cortó la luz del palier" maxlength="140"></textarea>
       </details>` : `<p style="margin-top:14px">Este edificio todavía no tiene portería cargada en el portero.</p>`}
     </section>
-    <p class="foot">Llamada por video a ${port ? esc(port.unidad) : "la portería"}. Guardá esta página en la pantalla de inicio para tenerla a mano.</p>`;
+    <p class="foot">Guardá esta página en la pantalla de inicio para tenerla a mano.</p>`;
   if (port) $("bell").onclick = () => tocarTimbre(ed, port, () => {}, yo);
+  avisosVecino(yo);
+}
+
+// ---- Activar los avisos Web Push en el celular del vecino ----
+const b64aBytes = (s) => { const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function avisosVecino(yo) {
+  const pk = params.get("pk") || "";
+  const st = (t, c) => { $("avSt").className = c || ""; $("avSt").textContent = t; };
+  const ver = (id, si) => $(id).classList.toggle("hide", !si);
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const instalada = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+
+  if (!pk) return st("Para recibir el timbre en este celular, pedile a la administración el link actualizado.");
+  if (ios && !instalada)
+    return st("Para recibir avisos en iPhone: tocá Compartir → Agregar a inicio, abrí el ícono nuevo y tocá Activar avisos ahí.");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window))
+    return st("Este navegador no permite avisos. Abrí el link con Chrome (Android) o Safari (iPhone).");
+  if (Notification.permission === "denied")
+    return st("Los avisos están bloqueados para esta página. Activalos en los ajustes de notificaciones del celular y volvé a abrirla.", "err");
+
+  let reg, publica;
+  try {
+    reg = await navigator.serviceWorker.register("sw-portero.js");
+    publica = (await puertaApi({ accion: "push_clave" })).publica;
+  } catch { return st("No se pudo preparar los avisos. Revisá internet y volvé a abrir la página.", "err"); }
+
+  const activo = async (sub) => {
+    await puertaApi({ accion: "push_suscribir", edificio: ARCHIVO, unidad: yo.unidad, pk, sub: sub.toJSON() });
+    st(`✅ Este celular recibe el timbre de ${yo.unidad}.`, "ok");
+    ver("avBtn", false); ver("avProbar", true); ver("avQuitar", true);
+  };
+  const inactivo = (t) => { st(t || "Tocá el botón para recibir el timbre en este celular."); ver("avBtn", true); ver("avProbar", false); ver("avQuitar", false); };
+
+  const actual = await reg.pushManager.getSubscription().catch(() => null);
+  if (actual && Notification.permission === "granted") { try { await activo(actual); } catch (e) { st(e.message, "err"); } }
+  else inactivo();
+
+  $("avBtn").onclick = async () => {
+    const permiso = await Notification.requestPermission();   // tiene que ir primero, justo al tocar
+    if (permiso !== "granted") return inactivo("No diste permiso para avisos. Si cambiás de idea, activalos en los ajustes del celular.");
+    st("Activando…");
+    try {
+      const r = await navigator.serviceWorker.ready;
+      const sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(publica) });
+      await activo(sub);
+    } catch (e) { inactivo("No se pudo activar: " + (e.message || "probá de nuevo.")); }
+  };
+  $("avProbar").onclick = async () => {
+    st("Enviando prueba…");
+    try {
+      const r = await avisarPush(yo.unidad, "Prueba del portero", `Si ves esto, ${yo.unidad} recibe el timbre en este celular.`, "", "prueba");
+      st(`✅ Prueba enviada a ${r.enviados} ${r.enviados === 1 ? "celular" : "celulares"} de ${yo.unidad}.`, "ok");
+    } catch (e) { st(e.message, "err"); }
+  };
+  $("avQuitar").onclick = async () => {
+    if (!confirm("¿Dejar de recibir el timbre en este celular?")) return;
+    const sub = await reg.pushManager.getSubscription().catch(() => null);
+    if (sub) { await puertaApi({ accion: "push_desuscribir", edificio: ARCHIVO, endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe().catch(() => {}); }
+    inactivo("Avisos desactivados en este celular.");
+  };
 }
 
 // ---------- Abrir puerta desde "Atender" ----------
@@ -633,7 +719,8 @@ function atender() {
         priority: "urgent", tags: "telephone_receiver", actions: `view, Atender, ${link}`, click: link });
       const cuerpo = `${yo.unidad}${yo.nombre ? " (" + yo.nombre + ")" : ""} llama a ${port.unidad}` +
         (visitaActiva ? "\n🚪 Está atendiendo a una visita en la puerta" : "");
-      try { const r = await fetch(`${NTFY}/${encodeURIComponent(port.topic)}?${q}`, { method: "POST", body: cuerpo }); if (!r.ok) throw 0; }
+      try { await avisarAmbos(() => fetch(`${NTFY}/${encodeURIComponent(port.topic)}?${q}`, { method: "POST", body: cuerpo }),
+                              () => avisarPush(port.unidad, q.get("title"), cuerpo, link, "interna")); }
       catch { return cortarPort(`No se pudo avisar a ${port.unidad}. Revisá tu conexión.`); }
       pTimeout = setTimeout(() => cortarPort(`${port.unidad} no atendió.`), 120000);
     });
@@ -885,12 +972,24 @@ async function adminEdificio(archivo) {
   window.onbeforeunload = () => sucio ? "Hay cambios sin guardar" : undefined;
 
   const compartir = async (u) => {
-    const linkVecino = `${BASE}?vecino=1&e=${encodeURIComponent(archivo)}&u=${encodeURIComponent((u.unidad || "").trim())}`;
+    const unidad = (u.unidad || "").trim();
+    if (sucio) return alert("Guardá los cambios de la lista antes de enviar links.");
+    let pk = "";
+    if (puerta.clave) { try { pk = (await puertaApi({ accion: "admin_link_vecino", admin: puerta.clave, edificio: archivo, unidad })).pk; } catch {} }
+    const linkVecino = `${BASE}?vecino=1&e=${encodeURIComponent(archivo)}&u=${encodeURIComponent(unidad)}${pk ? "&pk=" + pk : ""}`;
     const hayPorteria = ed.unidades.some(x => esPorteria(x) && x !== u);
-    const texto = `Hola! Para recibir el timbre de ${u.unidad} (${ed.nombre || "el edificio"}) con videollamada en tu celular:\n\n` +
-      `1) Instalá la app "ntfy" (gratis, Android y iPhone).\n2) Tocá "+" y suscribite a este canal:\n${u.topic}\n\n` +
-      (hayPorteria ? `Para llamar a la portería por video desde tu celular, abrí y guardá este link:\n${linkVecino}\n\n` : "") +
-      `No compartas el código ni el link: son la llave de tu timbre.`;
+    const texto = pk
+      ? `Hola! Este es el portero de ${unidad} (${ed.nombre || "el edificio"}). Para recibir el timbre con videollamada en tu celular:\n\n` +
+        `1) Abrí este link:\n${linkVecino}\n` +
+        `2) Agregalo a la pantalla de inicio (iPhone: Compartir → Agregar a inicio. Android: menú ⋮ → Agregar a la pantalla principal).\n` +
+        `3) Abrilo desde el ícono nuevo y tocá "Activar avisos".\n\n` +
+        (hayPorteria ? `Desde esa misma pantalla también podés llamar a la portería.\n\n` : "") +
+        `No compartas el link: es la llave de tu timbre.`
+      : `Hola! Para recibir el timbre de ${unidad} (${ed.nombre || "el edificio"}) con videollamada en tu celular:\n\n` +
+        `1) Instalá la app "ntfy" (gratis, Android y iPhone).\n2) Tocá "+" y suscribite a este canal:\n${u.topic}\n\n` +
+        (hayPorteria ? `Para llamar a la portería por video desde tu celular, abrí y guardá este link:\n${linkVecino}\n\n` : "") +
+        `No compartas el código ni el link: son la llave de tu timbre.`;
+    if (!pk && !confirm("Para mandar el link con avisos propios (sin ntfy), primero conectá la clave en \"Apertura de puerta\". ¿Mandar igual el mensaje con ntfy?")) return;
     try { if (navigator.share) return await navigator.share({ text: texto }); } catch { return; }
     try { await navigator.clipboard.writeText(texto); alert("Mensaje copiado. Pegalo en WhatsApp para el vecino."); }
     catch { prompt("Copiá este mensaje:", texto); }
@@ -919,7 +1018,7 @@ async function adminEdificio(archivo) {
               <button class="btn sm red" data-del="${i}" aria-label="Borrar ${esc(u.unidad || "departamento")}">✕</button>
               <div style="grid-column:1/-1"><small>Canal: <code>${esc(u.topic)}</code></small>
                 <button class="btn sm ghost" data-share="${i}">Enviar al vecino</button>
-                ${puerta.estado ? `<button class="btn sm ghost" data-pin="${i}">🔑 PIN puerta</button>${puerta.estado.conPin.includes((u.unidad || "").trim()) ? `<span class="pinTag">PIN ✓</span>` : ""}${puerta.estado.caras?.[(u.unidad || "").trim()] ? `<span class="pinTag">🙂 ${puerta.estado.caras[(u.unidad || "").trim()]}</span> <button class="btn sm ghost" data-borrarcaras="${i}">Borrar caras</button>` : ""}` : ""}</div>
+                ${puerta.estado ? `<button class="btn sm ghost" data-pin="${i}">🔑 PIN puerta</button>${puerta.estado.conPin.includes((u.unidad || "").trim()) ? `<span class="pinTag">PIN ✓</span>` : ""}${puerta.estado.avisos?.[(u.unidad || "").trim()] ? `<span class="pinTag">📲 ${puerta.estado.avisos[(u.unidad || "").trim()]}</span>` : ""}${puerta.estado.caras?.[(u.unidad || "").trim()] ? `<span class="pinTag">🙂 ${puerta.estado.caras[(u.unidad || "").trim()]}</span> <button class="btn sm ghost" data-borrarcaras="${i}">Borrar caras</button>` : ""}` : ""}</div>
             </div>`).join("")}
         </div>
         <div style="margin-top:12px">
