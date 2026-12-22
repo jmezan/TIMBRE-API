@@ -8,5 +8,10 @@
     "archivo": "edificio-res-casacoima.json",
     "nombre": "Res. Casacoima",
     "unidades": 14
+  },
+  {
+    "archivo": "edificio-salon-armon-iosef.json",
+    "nombre": "SALON ARMON IOSEF",
+    "unidades": 0
   }
 ]
